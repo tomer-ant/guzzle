@@ -9,6 +9,7 @@ Please refer to [UPGRADING](UPGRADING.md) guide for upgrading to a major version
 
 - Remove every `Content-Encoding` casing from decoded cURL handler responses
 - Stop the stream handler writing debug output for an empty `debug` value
+- Stop the stream handler hanging when one of a host's addresses does not answer
 
 
 ## 8.7.0 - 2026-12-10

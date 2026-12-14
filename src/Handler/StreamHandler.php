@@ -1018,6 +1018,13 @@ final class StreamHandler
 
         $commitTlsSessions = $this->applyTlsSessionResumption($request, $context, $customSslContext);
 
+        $uri = $this->resolveHost($request, $options);
+        if (!isset($options['force_ip_resolve']) && !isset($context['http']['proxy']) && !isset($context['socket']['bindto'])) {
+            $start = Clock::now();
+            $uri = self::avoidUnansweredAddress($uri, \min(\array_filter([2000, $timeout, $idleTimeout])));
+            $timeout = $timeout > 0 ? \max(1, $timeout - (int) ((Clock::now() - $start) * 1000)) : 0;
+        }
+
         // The context timeout governs connecting and the header-phase packet
         // gaps: the idle timeout, tightened to the deadline when that is
         // lower; -1 disables it so default_socket_timeout is never consulted.
@@ -1032,8 +1039,6 @@ final class StreamHandler
         $streamErrorCodes = [];
         $captureStreamErrors = true;
         $this->addStructuredStreamErrorHandler($context, $streamErrorCodes, $captureStreamErrors);
-
-        $uri = $this->resolveHost($request, $options);
 
         // PHP before 7.4.4 can miss the header and add the URI credentials too.
         if ($request->getHeader('Authorization') !== []) {
@@ -1345,6 +1350,38 @@ final class StreamHandler
         }
 
         return $uri;
+    }
+
+    /**
+     * Returns the URI with an address that answers when the host is slow to
+     * connect to. PHP tries the addresses of a host one at a time, so one that
+     * does not answer can use up the whole timeout. libcurl tries the other IP
+     * version after 200 ms.
+     */
+    private static function avoidUnansweredAddress(
+        #[\SensitiveParameter]
+        UriInterface $uri,
+        int $limit
+    ): UriInterface {
+        $host = $uri->getHost();
+        // A local server may accept only one connection.
+        if ($host === 'localhost' || \filter_var(\trim($host, '[]'), \FILTER_VALIDATE_IP) || !\function_exists('curl_exec')) {
+            return $uri;
+        }
+
+        $curl = \curl_init('http://'.$host.':'.($uri->getPort() ?? ($uri->getScheme() === 'https' ? 443 : 80)));
+        \curl_setopt_array($curl, [
+            \CURLOPT_CONNECT_ONLY => true,
+            \CURLOPT_CONNECTTIMEOUT_MS => $limit,
+            \CURLOPT_NOSIGNAL => true,
+            \CURLOPT_PROXY => '',
+        ]);
+        if (!\curl_exec($curl) || \curl_getinfo($curl, \CURLINFO_CONNECT_TIME) < 0.2) {
+            return $uri;
+        }
+        $address = \curl_getinfo($curl, \CURLINFO_PRIMARY_IP);
+
+        return $uri->withHost(\strpos($address, ':') === false ? $address : '['.$address.']');
     }
 
     /**
